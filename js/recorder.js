@@ -1,6 +1,7 @@
 // 記録：加速度センサー 1 回ごとに 1 行。約 1 秒ごとにまとめて IndexedDB へ保存する
 import { addRecord, putRecord, addChunk } from './db.js';
 import { PeakHold } from './calc.js';
+import { tripSummary, thumbnail, computeLaps, lineDirection } from './track.js';
 
 export class Recorder {
   constructor() {
@@ -19,6 +20,8 @@ export class Recorder {
     this.peaks = new PeakHold();
     this.lastGps = null;
     this.gpsNew = false;
+    this.fixes = []; // 走行のまとめ（距離・小さな絵・ラップ）用
+    this.line = null;
     this.rec = { startedAt: this.startedAt, endedAt: null, sampleCount: 0, gpsCount: 0, meta };
     this.rec.id = await addRecord(this.rec);
     this.active = true;
@@ -33,6 +36,9 @@ export class Recorder {
     this.lastGps = { ...fix, kmh: speedMs == null ? null : speedMs * 3.6, src };
     this.gpsNew = true;
     this.gpsCount++;
+    if (fix.lat != null) {
+      this.fixes.push({ t: (fix.fixMs - this.startedAt) / 1000, v: speedMs, lat: fix.lat, lon: fix.lon });
+    }
     if (speedMs != null && speedMs * 3.6 > this.maxSpeed) this.maxSpeed = speedMs * 3.6;
   }
 
@@ -57,6 +63,11 @@ export class Recorder {
     this.gpsNew = false;
     this.count++;
     this.peaks.update(filt.lon, filt.lat);
+  }
+
+  // ラップ用のコントロールライン（記録に残し、あとでラップを計算する）
+  setLine(line) {
+    this.line = line ? { lat: line.lat, lon: line.lon, dx: line.dx ?? null, dy: line.dy ?? null } : null;
   }
 
   get elapsed() {
@@ -86,6 +97,21 @@ export class Recorder {
       peaks: this.peaks.toJSON(),
       maxSpeedKmh: this.maxSpeed,
     });
+    try {
+      const s = tripSummary(this.fixes);
+      const summary = { distance: s.distance, vmaxKmh: s.vmax * 3.6, vavgKmh: s.vavg * 3.6, thumb: thumbnail(this.fixes) };
+      if (this.line) {
+        const line = { ...this.line };
+        if (line.dx == null) Object.assign(line, lineDirection(line, this.fixes) || {});
+        this.rec.line = line;
+        const laps = line.dx != null ? computeLaps(this.fixes, line) : [];
+        summary.lapCount = laps.length;
+        summary.bestLap = laps.length ? Math.min(...laps.map((l) => l.time)) : null;
+      }
+      this.rec.summary = summary;
+    } catch (_) {
+      /* まとめが作れなくても記録は残す */
+    }
     await putRecord(this.rec);
     if (this.error) throw this.error;
     return this.rec;

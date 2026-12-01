@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 const SHOTS = path.join(ROOT, 'screenshots');
+const CUR_VER = fs.readFileSync(path.join(ROOT, 'js/version.js'), 'utf8').match(/'(\d+\.\d+\.\d+)'/)[1];
 fs.mkdirSync(SHOTS, { recursive: true });
 
 // ---- 簡単な Web サーバー（版番号の差し替えができる：版の入れ替えの確認用） ----
@@ -88,14 +89,22 @@ function fakeSensors({ wakeLockOk = true } = {}) {
   DeviceOrientationEvent.requestPermission = async () => 'granted';
 
   // 偽の GPS：1 秒に 1 回、北へ向かって走る
-  const gps = { cbs: [], lat: 35.0, lon: 139.0, v: 0 };
+  const gps = { cbs: [], lat: 35.0, lon: 139.0, v: 0, circle: null };
+  // 円のコース：いまの位置を一番南にして、半径 R m を反時計回り（東へ出て左へ曲がる）に v m/s で回る
+  window.__circle = (R, v) => { gps.circle = { R, v, lat0: gps.lat, lon0: gps.lon, th: 0 }; gps.v = v; };
+  window.__circleStop = () => { gps.circle = null; gps.v = 0; };
   window.__setSpeed = (kmh) => { gps.v = kmh / 3.6; };
   navigator.geolocation.watchPosition = (ok) => { gps.cbs.push(ok); return 1; };
   navigator.geolocation.clearWatch = () => {};
   setInterval(() => {
     const lv = launchV();
     if (lv != null) gps.v = lv;
-    gps.lat += (gps.v * 1) / 111195;
+    if (gps.circle) {
+      const c = gps.circle;
+      c.th += c.v / c.R;
+      gps.lat = c.lat0 + (c.R - c.R * Math.cos(c.th)) / 111195;
+      gps.lon = c.lon0 + (c.R * Math.sin(c.th)) / (111195 * Math.cos((c.lat0 * Math.PI) / 180));
+    } else gps.lat += (gps.v * 1) / 111195;
     const p = { timestamp: Date.now(), coords: { latitude: gps.lat, longitude: gps.lon, speed: gps.v, accuracy: 4.8, heading: 0 } };
     gps.cbs.forEach((f) => f(p));
   }, 1000);
@@ -122,6 +131,33 @@ const ok = (msg) => { results.push('OK  ' + msg); console.log('OK  ' + msg); };
 
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ ...iphone, serviceWorkers: 'allow' });
+// 地図の絵（OpenStreetMap）は本物には取りに行かず、テスト用の絵を返す
+const tileReqs = [];
+const outside = [];
+const tilePng = await (async () => {
+  const p = await ctx.newPage();
+  const url = await p.evaluate(() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 256;
+    const g = c.getContext('2d');
+    g.fillStyle = '#f2efe9'; g.fillRect(0, 0, 256, 256);
+    g.fillStyle = '#d8ecd0'; g.fillRect(150, 20, 90, 70);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 10;
+    g.beginPath(); g.moveTo(0, 128); g.lineTo(256, 140); g.moveTo(90, 0); g.lineTo(80, 256); g.stroke();
+    g.strokeStyle = '#e0dcd5'; g.lineWidth = 1; g.strokeRect(0, 0, 256, 256);
+    return c.toDataURL('image/png');
+  });
+  await p.close();
+  return Buffer.from(url.split(',')[1], 'base64');
+})();
+await ctx.route('https://tile.openstreetmap.org/**', (route) => {
+  tileReqs.push(route.request().url());
+  route.fulfill({ status: 200, contentType: 'image/png', body: tilePng });
+});
+ctx.on('request', (req) => {
+  const u = req.url();
+  if (!u.startsWith('http://127.0.0.1') && !u.startsWith('https://tile.openstreetmap.org/') && !u.startsWith('data:') && !u.startsWith('blob:')) outside.push(u);
+});
 await ctx.addInitScript(fakeSensors);
 const page = await ctx.newPage();
 const errors = [];
@@ -198,15 +234,20 @@ try {
   assert.ok(pk2.accel < 0.03 && pk2.combined < 0.03);
   ok('ピーク消去');
 
-  // 記録一覧 → CSV
-  await page.click('#btnList');
-  await page.waitForSelector('.rec-item');
+  // 履歴 → 走行の詳細 → CSV
+  await page.click('#tabbar button[data-tab="history"]');
+  await page.waitForSelector('.hi-item');
   await sleep(400);
-  await page.screenshot({ path: `${SHOTS}/06_記録一覧.png` });
-  await page.click('.rec-item .share');
-  await page.waitForFunction(() => document.querySelector('.rec-item .share').textContent.includes('共有する'));
-  await page.screenshot({ path: `${SHOTS}/07_CSV準備.png` });
-  await page.click('.rec-item .share');
+  await page.screenshot({ path: `${SHOTS}/06_履歴.png` });
+  ok('履歴に記録が並ぶ');
+  await page.click('.hi-item');
+  await page.waitForFunction(() => !document.getElementById('pageDetail').hidden && document.getElementById('dtStats').textContent.includes('距離'));
+  await sleep(800);
+  await page.screenshot({ path: `${SHOTS}/07_走行の詳細_地図.png` });
+  ok('走行の詳細（地図）を開く');
+  await page.click('#dtShare');
+  await page.waitForFunction(() => document.getElementById('dtShare').textContent.includes('共有する'));
+  await page.click('#dtShare');
   await page.waitForFunction(() => window.__shared);
   const shared = await page.evaluate(() => window.__shared);
   const lines = shared.text.trim().split('\r\n');
@@ -225,10 +266,10 @@ try {
 
   // 削除
   page.once('dialog', (dlg) => dlg.accept());
-  await page.click('.rec-item .del');
-  await page.waitForSelector('.empty');
+  await page.click('#dtDelete');
+  await page.waitForSelector('#hiList .empty');
   ok('記録の削除');
-  await page.click('#sheetList .close');
+  await page.click('#tabbar button[data-tab="g"]');
 
   // 設定パネル
   await page.click('#btnSettings');
@@ -270,7 +311,7 @@ try {
   await page.click('#btnZeroGo');
   await page.waitForSelector('#zeroResult .ok', { timeout: 5000 });
   await page.click('#sheetZero .close');
-  await page.click('#tabs button[data-mode="launch"]');
+  await page.click('#tabbar button[data-tab="launch"]');
   await sleep(1500);
   await page.screenshot({ path: `${SHOTS}/14_加速タイム_停車待ち.png` });
   await page.waitForFunction(() => window.__vmk.launch.state === 'ready', null, { timeout: 8000 });
@@ -292,14 +333,73 @@ try {
   assert.ok(Math.abs(lr.r.t100 - lr.truth.t100) <= lr.r.est100 + 0.1, `0-100 ${lr.r.t100} 真値 ${lr.truth.t100}`);
   assert.ok(Math.abs(lr.r.t400 - lr.truth.t400) <= lr.r.est400 + 0.1, `0-400 ${lr.r.t400} 真値 ${lr.truth.t400}`);
   ok(`結果 0-100 ${lr.r.t100.toFixed(2)} 秒（真値 ${lr.truth.t100.toFixed(2)}、目安 ±${lr.r.est100}）／0-400 ${lr.r.t400.toFixed(2)} 秒（真値 ${lr.truth.t400.toFixed(2)}、目安 ±${lr.r.est400}）／最高 G ${lr.r.maxG.toFixed(2)}`);
-  await page.click('#btnPeak'); // 加速タイムでは「履歴・ベスト」
-  await page.waitForSelector('#runList .rec-item');
+  await page.click('#tabbar button[data-tab="history"]');
+  await page.waitForSelector('#hiList .hi-item');
   await sleep(400);
   await page.screenshot({ path: `${SHOTS}/18_加速タイム_履歴.png` });
-  assert.match(await page.textContent('#runBest'), new RegExp(lr.r.t100.toFixed(2)));
+  assert.match(await page.textContent('#hiBest'), new RegExp(lr.r.t100.toFixed(2)));
   ok('履歴とベストに保存');
-  await page.click('#sheetRuns .close');
-  await page.click('#tabs button[data-mode="g"]');
+  await page.click('#hiList .hi-item');
+  await page.waitForFunction(() => !document.getElementById('pageDetail').hidden && document.getElementById('dtBigLbl').textContent.includes('0-100'));
+  await sleep(600);
+  await page.screenshot({ path: `${SHOTS}/19_加速タイム_詳細.png` });
+  await page.click('#dtBack');
+
+  // ---- 段階 3：ラップ ----
+  await page.click('#tabbar button[data-tab="lap"]');
+  await page.evaluate(() => { window.__setSpeed(0); window.__setAccel(0, 0); });
+  await sleep(2200);
+  await page.screenshot({ path: `${SHOTS}/20_ラップ_未設定.png` });
+  await page.click('#btnLine');
+  await page.waitForFunction(() => window.__vmk.recorder.active && window.__vmk.lapLine);
+  ok('停車中に「ここをコントロールラインにする」→ 記録開始');
+  // 半径 40 m の円を 16 m/s（約 58 km/h）で回る：1 周 15.7 秒。左旋回 0.65 G
+  const R = 40, V = 16, T = (2 * Math.PI * R) / V;
+  await page.evaluate(([r, v]) => { window.__circle(r, v); window.__setAccel(0, (v * v) / r / 9.80665); }, [R, V]);
+  await page.waitForFunction(() => window.__vmk.lapState.laps.length >= 2, null, { timeout: 70000 });
+  await sleep(4000);
+  await page.screenshot({ path: `${SHOTS}/21_ラップ_計測中.png` });
+  const laps = await page.evaluate(() => window.__vmk.lapState.laps.map((l) => l.time));
+  for (const t of laps) assert.ok(Math.abs(t - T) < 0.6, `ラップ ${t} 真値 ${T}`);
+  ok(`ラップ自動計測：${laps.map((t) => t.toFixed(2)).join('、')} 秒（真値 ${T.toFixed(2)} 秒）`);
+  await page.evaluate(() => { window.__circleStop(); window.__setAccel(0, 0); });
+  await sleep(1200);
+  await page.click('#btnLapRec');
+  await page.waitForFunction(() => !window.__vmk.recorder.active);
+  await page.click('#tabbar button[data-tab="history"]');
+  await page.waitForSelector('#hiList .hi-item');
+  await sleep(500);
+  await page.screenshot({ path: `${SHOTS}/22_履歴_ラップあり.png` });
+  assert.match(await page.textContent('#hiList .hi-item'), /周・ベスト/);
+  await page.click('#hiList .hi-item');
+  await page.waitForFunction(() => !document.getElementById('pageDetail').hidden && document.getElementById('dtStats').textContent.includes('ベストラップ'));
+  await sleep(800);
+  await page.screenshot({ path: `${SHOTS}/23_詳細_地図_車速.png` });
+  await page.click('#dtColor button[data-c="lat"]');
+  await sleep(300);
+  await page.screenshot({ path: `${SHOTS}/24_詳細_地図_横G.png` });
+  await page.click('#dtTabs button[data-t="waves"]');
+  await sleep(400);
+  const box = await page.locator('#dtWaves canvas').boundingBox();
+  await page.mouse.click(box.x + box.width * 0.55, box.y + 60);
+  await sleep(300);
+  assert.match(await page.textContent('#dtReadout'), /左旋回 0\.6/);
+  await page.evaluate(() => document.getElementById('pageDetail').scrollTo(0, 420));
+  await page.screenshot({ path: `${SHOTS}/25_詳細_波形_走行全体.png` });
+  ok('波形：なぞると値（横 G 左旋回 0.6x）を表示');
+  await page.click('#dtChips button:nth-child(2)');
+  await sleep(300);
+  await page.screenshot({ path: `${SHOTS}/26_詳細_波形_LAP1.png` });
+  await page.click('#dtTabs button[data-t="laps"]');
+  await sleep(300);
+  await page.evaluate(() => document.getElementById('pageDetail').scrollTo(0, 420));
+  await page.screenshot({ path: `${SHOTS}/27_詳細_ラップ一覧.png` });
+  ok('走行の詳細：地図（車速・横 G で色分け）、波形（走行全体・ラップ）、ラップ一覧');
+  assert.ok(tileReqs.length > 0, '地図の絵を要求していない');
+  assert.ok(tileReqs.every((u) => /^https:\/\/tile\.openstreetmap\.org\/\d+\/\d+\/\d+\.png$/.test(u)));
+  ok(`外への通信は OpenStreetMap の地図の絵だけ（${tileReqs.length} 枚、例：${tileReqs[0].replace('https://', '')}）`);
+  await page.click('#dtBack');
+  await page.click('#tabbar button[data-tab="g"]');
 
   // 横向き
   await page.setViewportSize({ width: 844, height: 390 });
@@ -312,21 +412,21 @@ try {
   await ctx.setOffline(true);
   await page.reload();
   await page.waitForSelector('#btnStart');
-  assert.equal(await page.evaluate(() => self.APP_VERSION), '0.1.0');
+  assert.equal(await page.evaluate(() => self.APP_VERSION), CUR_VER);
   ok('オフラインでも起動する（Service Worker）');
   await ctx.setOffline(false);
 
   // 版の入れ替え：サーバー側の版を 0.1.1 にする → 更新確認 → 自動で読み込み直し → 新しい版
-  versionOverride = '0.1.1';
+  versionOverride = '9.9.9';
   const nav = page.waitForEvent('framenavigated', { timeout: 15000 });
   await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r.update()));
   await nav;
-  await page.waitForFunction(() => self.APP_VERSION === '0.1.1', null, { timeout: 15000 });
+  await page.waitForFunction(() => self.APP_VERSION === '9.9.9', null, { timeout: 15000 });
   await page.waitForSelector('#toast:not([hidden])');
   const toastTxt = await page.textContent('#toast');
-  assert.match(toastTxt, /v0\.1\.1 に更新しました/);
+  assert.match(toastTxt, /v9\.9\.9 に更新しました/);
   const caches = await page.evaluate(() => caches.keys());
-  assert.deepEqual(caches, ['vmk-0.1.1']);
+  assert.deepEqual(caches, ['vmk-9.9.9']);
   await page.screenshot({ path: `${SHOTS}/12_版の更新.png` });
   ok('版を上げると自動で新しい版に入れ替わり、古いしまい場所は消える（' + caches.join(',') + '）');
   versionOverride = null;
@@ -345,6 +445,7 @@ try {
   ok('画面を消さない機能が使えないと注意が出る');
   await ctx2.close();
 
+  assert.deepEqual(outside, [], '地図の絵以外の外部通信');
   const real = errors.filter((e) => !/Failed to load resource/.test(e));
   assert.deepEqual(real, [], 'ページのエラー');
   ok('ページのエラーなし');

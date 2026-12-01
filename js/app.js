@@ -5,9 +5,10 @@ import {
 } from './calc.js';
 import { requestMotionPermission, Motion, Gps, ScreenLock } from './sensors.js';
 import { Recorder } from './recorder.js';
-import { listRecords, getRows, deleteRecord, requestPersist, addRun, listRuns, deleteRun } from './db.js';
+import { requestPersist, addRun } from './db.js';
 import { LaunchTimer, computeRun } from './launch.js';
-import { toCsv, csvFileName } from './csv.js';
+import { lineDirection, computeLaps, lapProfile, timeAtDistance, makeProjection } from './track.js';
+import { initHistory, fmtLap } from './history.js';
 
 const VERSION = self.APP_VERSION || '?';
 const $ = (id) => document.getElementById(id);
@@ -22,7 +23,7 @@ const DEFAULTS = {
   circle: 1.0,
   trail: 3,
   safetyOk: false,
-  mode: 'g', // 'g'：G メーター、'launch'：加速タイム
+  tab: 'g', // 'g'：G メーター、'launch'：加速タイム、'lap'：ラップ、'history'：履歴
 };
 function load(key, def) {
   try {
@@ -135,7 +136,7 @@ function onMotion(t, r) {
     return;
   }
   const v = toVehicleG(frame, r);
-  if (settings.mode === 'launch') launch.onAccel(performance.timeOrigin / 1000 + t, lpLaunch.step(v.lon, dt));
+  if (settings.tab === 'launch') launch.onAccel(performance.timeOrigin / 1000 + t, lpLaunch.step(v.lon, dt));
   const lon = lpLon.step(v.lon, dt);
   const lat = lpLat.step(v.lat, dt);
   cur = { lon, lat };
@@ -156,7 +157,8 @@ function onGps(fix) {
   gpsPrev = fix;
   gpsInfo = { ...gpsInfo, v: sp.v, src: sp.src, acc: fix.acc, at: performance.now(), err: null };
   recorder.gps(fix, sp.v, sp.src);
-  if (settings.mode === 'launch' && sp.v != null) {
+  if (lapLine && sp.v != null) onLapGps({ t: fix.fixMs / 1000, v: sp.v, lat: fix.lat, lon: fix.lon, acc: fix.acc });
+  if (settings.tab === 'launch' && sp.v != null) {
     const ev = launch.onGps({ t: fix.fixMs / 1000, v: sp.v, acc: fix.acc, lat: fix.lat, lon: fix.lon });
     if (ev) onLaunchEvent(ev);
   }
@@ -205,7 +207,7 @@ function fmtT(v) {
 const METHOD_TEXT = { g: 'G で検出', gps: 'GPS で推定', 'gps-still': 'GPS（最後に止まっていた時刻）' };
 
 function renderLaunch() {
-  if (settings.mode !== 'launch') return;
+  if (settings.tab !== 'launch') return;
   const st = $('ltState');
   const gpsOk = gpsInfo.at && performance.now() - gpsInfo.at < 3000;
   let cls = 'wait';
@@ -248,7 +250,7 @@ function renderLaunch() {
 }
 
 function updateLaunchLive() {
-  if (settings.mode !== 'launch') return;
+  if (settings.tab !== 'launch') return;
   const gpsOk = gpsInfo.at && performance.now() - gpsInfo.at < 3000;
   $('ltSpd').textContent = gpsOk && gpsInfo.v != null ? (gpsInfo.v * 3.6).toFixed(0) : '--';
   if (launch.state === 'running') {
@@ -265,61 +267,164 @@ function updateLaunchLive() {
   renderLaunch();
 }
 
-// ---------------- 加速タイムの履歴 ----------------
-async function openRuns() {
-  openSheet('sheetRuns');
-  await renderRuns();
+// ---------------- ラップ（コントロールラインの通過で自動計測） ----------------
+// ラインは端末の中に保存（同じサーキットなら次回もそのまま使える）
+let lapLine = load('vmk.lapLine', null); // { lat, lon, dx, dy }
+let lapFixes = []; // ラインを決めてからの GPS の点（時刻は 1970 年からの秒）
+let lapState = { laps: [], best: null, bestProf: null, lastCross: null };
+
+function onLapGps(f) {
+  lapFixes.push(f);
+  if (lapFixes.length > 20000) lapFixes.splice(0, 5000);
+  if (lapLine.dx == null) {
+    const d = lineDirection(lapLine, lapFixes);
+    if (d) {
+      Object.assign(lapLine, d);
+      save('vmk.lapLine', lapLine);
+      if (recorder.active) recorder.setLine(lapLine);
+    }
+  }
+  if (lapLine.dx == null) return;
+  const laps = computeLaps(lapFixes, lapLine);
+  const nBefore = lapState.laps.length;
+  lapState.laps = laps;
+  // 今の周の始まり＝最後にラインを通過した時刻
+  lapState.lastCross = laps.length ? laps[laps.length - 1].t1 : firstCrossing();
+  const best = laps.reduce((m, l) => (!m || l.time < m.time ? l : m), null);
+  if (best && (!lapState.best || best.n !== lapState.best.n)) {
+    lapState.bestProf = lapProfile(lapFixes, best.t0, best.t1);
+  }
+  lapState.best = best;
+  if (laps.length > nBefore) {
+    const l = laps[laps.length - 1];
+    toast(`LAP ${l.n}　${fmtLap(l.time)}${l === best ? '　ベスト' : ''}`);
+  }
 }
-async function renderRuns() {
-  const box = $('runList');
-  const runs = await listRuns();
-  const b100 = runs.filter((r) => r.t100 != null).reduce((m, r) => (!m || r.t100 < m.t100 ? r : m), null);
-  const b400 = runs.filter((r) => r.t400 != null).reduce((m, r) => (!m || r.t400 < m.t400 ? r : m), null);
-  $('runBest').innerHTML =
-    `<div><div class="lbl">ベスト 0-100 km/h</div><b>${b100 ? b100.t100.toFixed(2) : '--.--'}</b> 秒</div>` +
-    `<div><div class="lbl">ベスト 0-400 m</div><b>${b400 ? b400.t400.toFixed(2) : '--.--'}</b> 秒</div>`;
-  if (!runs.length) {
-    box.innerHTML = '<div class="empty">まだ計測がありません</div>';
-    return;
+// まだ 1 周していないとき：ラインを最初に通過した時刻（ここから LAP 1）
+function firstCrossing() {
+  const P = makeProjection(lapLine.lat, lapLine.lon);
+  let prev = null;
+  for (const f of lapFixes) {
+    const [x, y] = P.toXY(f.lat, f.lon);
+    const s = x * lapLine.dx + y * lapLine.dy;
+    if (prev && prev.s < 0 && s >= 0 && f.v >= 3 && Math.abs(x * lapLine.dy - y * lapLine.dx) <= 30) {
+      const k = -prev.s / (s - prev.s);
+      return prev.t + (f.t - prev.t) * k;
+    }
+    prev = { s, t: f.t };
   }
-  box.innerHTML = '';
-  for (const r of runs) {
-    const d = new Date(r.at);
-    const it = document.createElement('div');
-    it.className = 'rec-item';
-    const s100 = r === b100 ? '<span class="star">★</span>' : '';
-    const s400 = r === b400 ? '<span class="star">★</span>' : '';
-    it.innerHTML =
-      `<div class="t">${d.toLocaleDateString('ja-JP')} ${d.toLocaleTimeString('ja-JP')}</div>` +
-      `<div class="m">0-100 <b>${fmtT(r.t100)}</b> 秒${s100}${r.t100 != null ? `（±${r.est100.toFixed(2)}）` : ''}　` +
-      `0-400 <b>${fmtT(r.t400)}</b> 秒${s400}${r.t400 != null ? `（±${r.est400.toFixed(2)}、${r.v400kmh.toFixed(0)} km/h）` : ''}</div>` +
-      `<div class="m">${METHOD_TEXT[r.method] || ''}　GPS 平均 ${r.dtAvg != null ? r.dtAvg.toFixed(2) : '-'} 秒間隔・精度 ${r.accAvg != null ? r.accAvg.toFixed(1) : '-'} m　最高 G ${r.maxG ? r.maxG.toFixed(2) : '-'}</div>` +
-      `<div class="acts"><span></span><button class="btn small danger del">削除</button></div>`;
-    it.querySelector('.del').addEventListener('click', async () => {
-      if (!confirm(`${d.toLocaleString('ja-JP')} の計測を削除します。よろしいですか？`)) return;
-      await deleteRun(r.id);
-      renderRuns();
-    });
-    box.appendChild(it);
-  }
+  return null;
 }
 
-// ---------------- モード（G メーター／加速タイム） ----------------
-function setMode(m) {
-  settings.mode = m;
+$('btnLine').addEventListener('click', async () => {
+  const gpsOk = gpsInfo.at && performance.now() - gpsInfo.at < 3000 && gpsPrev;
+  if (!gpsOk) return toast('GPS の位置がまだとれていません');
+  if (gpsInfo.v != null && gpsInfo.v * 3.6 > 5) return toast('止まってから押してください');
+  if (lapLine && !confirm('今のコントロールラインを消して、ここを新しいラインにしますか？')) return;
+  if (gpsInfo.acc != null && gpsInfo.acc > 20) {
+    toast(`GPS の精度が ±${gpsInfo.acc.toFixed(0)} m と悪いので、ラインの位置がずれるかもしれません`);
+  }
+  lapLine = { lat: gpsPrev.lat, lon: gpsPrev.lon, dx: null, dy: null };
+  save('vmk.lapLine', lapLine);
+  lapFixes = [];
+  lapState = { laps: [], best: null, bestProf: null, lastCross: null };
+  if (!recorder.active) await startRecording();
+  recorder.setLine(lapLine);
+  renderLap();
+});
+$('btnLapRec').addEventListener('click', () => $('btnRec').click());
+
+function renderLap() {
+  if (settings.tab !== 'lap') return;
+  const card = $('lapLineCard');
+  if (!lapLine) {
+    card.className = 'lap-line';
+    card.textContent = 'コントロールライン未設定。停車中にラインの上で下のボタンを押してください。';
+  } else if (lapLine.dx == null) {
+    card.className = 'lap-line ok';
+    card.textContent = 'ラインを設定しました。走り出すと向きが決まり、ラインの通過で自動的にラップを取ります。';
+  } else {
+    card.className = 'lap-line ok';
+    card.textContent = `コントロールライン設定済み・通過で自動ラップ${recorder.active ? '' : '（いまは記録していません）'}`;
+  }
+  const laps = lapState.laps;
+  const lc = lapState.lastCross;
+  $('lapNo').textContent = lc != null ? `LAP ${laps.length + 1}` : 'LAP --';
+  $('lapNow').textContent = lc != null ? fmtRunning(Date.now() / 1000 - lc) : '--:--.-';
+  // ベストとの差（同じ距離の地点で比べる）
+  const dEl = $('lapDelta');
+  dEl.className = 'n';
+  dEl.textContent = '';
+  $('lapDeltaTxt').textContent = '';
+  $('lapDist').textContent = '';
+  if (lc != null && lapFixes.length) {
+    const last = lapFixes[lapFixes.length - 1];
+    if (last.t > lc) {
+      const prof = lapProfile(lapFixes, lc, last.t);
+      const dist = prof.d[prof.d.length - 1];
+      $('lapDist').textContent = `${(dist / 1000).toFixed(2)} km`;
+      const tb = lapState.bestProf ? timeAtDistance(lapState.bestProf, dist) : null;
+      if (tb != null) {
+        const delta = prof.t[prof.t.length - 1] - tb;
+        dEl.textContent = (delta < 0 ? '−' : '+') + Math.abs(delta).toFixed(2);
+        dEl.className = 'n ' + (delta < 0 ? 'faster' : 'slower');
+        $('lapDeltaTxt').textContent = `ベストより${delta < 0 ? '速い' : '遅い'}（同じ地点で比較）`;
+      }
+    }
+  }
+  const lastLap = laps[laps.length - 1];
+  const best = lapState.best;
+  $('lapPrev').textContent = lastLap ? fmtLap(lastLap.time) : '--';
+  $('lapBest').textContent = best ? fmtLap(best.time) : '--';
+  $('lapBestLbl').textContent = best ? `ベスト（LAP ${best.n}）` : 'ベスト';
+  $('lapList').innerHTML = laps
+    .slice(-4)
+    .reverse()
+    .map((l) => {
+      const d = best ? l.time - best.time : 0;
+      const right = l === best ? '<span class="star">★ ベスト</span>' : `<span class="plus n">+${d.toFixed(2)}</span>`;
+      return `<div><span>LAP ${l.n}</span><b class="n">${fmtLap(l.time)}</b>${right}</div>`;
+    })
+    .join('');
+  $('btnLapRec').hidden = !recorder.active;
+}
+function fmtRunning(s) {
+  const m = Math.floor(s / 60);
+  const r = s - m * 60;
+  return `${m}:${r.toFixed(1).padStart(4, '0')}`;
+}
+
+// ---------------- 履歴（走行の一覧と詳細） ----------------
+const hist = initHistory({
+  toast: (m) => toast(m),
+  shareFile: (f) => shareFile(f),
+  liveRecordId: () => (recorder.active && recorder.rec ? recorder.rec.id : null),
+});
+
+// ---------------- タブ（G メーター／加速タイム／ラップ／履歴） ----------------
+const TAB_TITLE = { g: 'G メーター', launch: '加速タイム', lap: 'ラップ', history: '履歴' };
+function setTab(t) {
+  const prev = settings.tab;
+  settings.tab = t;
   saveSettings();
-  document.body.classList.toggle('mode-launch', m === 'launch');
-  $('viewLaunch').hidden = m !== 'launch';
-  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
-  // 下のボタン：加速タイムでは「ピーク消去」の代わりに「履歴・ベスト」
-  $('btnPeak').innerHTML = m === 'launch' ? '履歴・<br>ベスト' : 'ピーク<br>消去';
-  launch.reset();
-  lastResult = null;
-  lastAbort = null;
+  for (const k of Object.keys(TAB_TITLE)) document.body.classList.toggle('tab-' + k, k === t);
+  $('viewLaunch').hidden = t !== 'launch';
+  $('viewLap').hidden = t !== 'lap';
+  $('viewHistory').hidden = t !== 'history';
+  $('brand').textContent = TAB_TITLE[t];
+  document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  if (prev !== t && (t === 'launch' || prev === 'launch')) {
+    launch.reset();
+    lastResult = null;
+    lastAbort = null;
+  }
+  if (t === 'history') hist.render();
   renderLaunch();
+  renderLap();
   resizeCanvas();
 }
-document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+document.querySelectorAll('#tabbar button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+
 function onGpsError(msg) {
   gpsInfo.err = msg;
   updateNotices();
@@ -362,14 +467,12 @@ $('btnStart').addEventListener('click', () => {
 
 // ---------------- 下のボタン ----------------
 $('btnPeak').addEventListener('click', () => {
-  if (settings.mode === 'launch') return openRuns();
   peaks.reset();
   toast('ピークを消去しました');
 });
 
 $('btnZero').addEventListener('click', () => openZero());
 $('btnSettings').addEventListener('click', () => openSettings());
-$('btnList').addEventListener('click', () => openList());
 
 $('btnRec').addEventListener('click', async () => {
   const b = $('btnRec');
@@ -379,13 +482,7 @@ $('btnRec').addEventListener('click', async () => {
       if (!frame || !frame.fwd) {
         if (!confirm('ゼロ点合わせ（前方向）がまだです。このまま記録しますか？（G の値は空欄になります）')) return;
       }
-      await recorder.start({
-        version: VERSION,
-        calib,
-        settings: { fwdMode: settings.fwdMode, preset: settings.preset, smoothing: settings.smoothing, sign: effectiveSign() },
-      });
-      screenLock.on();
-      toast('記録を始めました');
+      await startRecording();
     } else {
       const rec = await recorder.stop();
       toast(`記録を保存しました（${fmtDur((rec.endedAt - rec.startedAt) / 1000)}）`);
@@ -398,11 +495,22 @@ $('btnRec').addEventListener('click', async () => {
     updateRecButton();
   }
 });
+async function startRecording() {
+  await recorder.start({
+    version: VERSION,
+    calib,
+    settings: { fwdMode: settings.fwdMode, preset: settings.preset, smoothing: settings.smoothing, sign: effectiveSign() },
+  });
+  screenLock.on();
+  toast('記録を始めました');
+  updateRecButton();
+}
 function updateRecButton() {
   const b = $('btnRec');
   b.classList.toggle('on', recorder.active);
-  b.innerHTML = recorder.active ? '記録<br>停止' : '記録<br>開始';
+  b.textContent = recorder.active ? '記録停止' : '記録開始';
   $('chipRec').hidden = !recorder.active;
+  renderLap();
 }
 
 // ---------------- ゼロ点合わせ ----------------
@@ -570,79 +678,11 @@ function applyFrameChange() {
   updateNotices();
 }
 
-// ---------------- 記録一覧 ----------------
-async function openList() {
-  openSheet('sheetList');
-  await renderList();
-}
 function fmtDur(s) {
   if (!Number.isFinite(s)) return '-';
   const m = Math.floor(s / 60);
   const ss = Math.floor(s % 60);
   return m ? `${m}分${ss}秒` : `${ss}秒`;
-}
-async function renderList() {
-  const box = $('recList');
-  let recs;
-  try {
-    recs = await listRecords();
-  } catch (e) {
-    box.innerHTML = `<div class="empty">記録を読めませんでした：${e.message}</div>`;
-    return;
-  }
-  if (!recs.length) {
-    box.innerHTML = '<div class="empty">まだ記録がありません</div>';
-    return;
-  }
-  box.innerHTML = '';
-  for (const r of recs) {
-    const d = new Date(r.startedAt);
-    const it = document.createElement('div');
-    it.className = 'rec-item';
-    const dur = r.endedAt ? fmtDur((r.endedAt - r.startedAt) / 1000) : '（途中で終了）';
-    const p = r.peaks;
-    const pk = p
-      ? `加速 ${p.accel.toFixed(2)}　減速 ${Math.abs(p.brake).toFixed(2)}　左旋回 ${p.left.toFixed(2)}　右旋回 ${Math.abs(p.right).toFixed(2)} G`
-      : '';
-    const live = recorder.active && recorder.rec && recorder.rec.id === r.id;
-    it.innerHTML =
-      `<div class="t">${d.toLocaleDateString('ja-JP')} ${d.toLocaleTimeString('ja-JP')}${live ? '（記録中）' : ''}</div>` +
-      `<div class="m">長さ ${dur}　行数 ${r.sampleCount || '-'}　GPS ${r.gpsCount || '-'} 回` +
-      `${r.maxSpeedKmh ? `　最高 ${r.maxSpeedKmh.toFixed(0)} km/h` : ''}</div>` +
-      `<div class="m">${pk}</div>` +
-      `<div class="acts"><button class="btn small share">CSV を作る</button><button class="btn small danger del">削除</button></div>`;
-    const shareBtn = it.querySelector('.share');
-    let file = null;
-    shareBtn.disabled = live;
-    shareBtn.addEventListener('click', async () => {
-      // iOS の共有シートは「押した直後」でないと開けないので、作る → 押して共有 の 2 段階
-      if (!file) {
-        shareBtn.disabled = true;
-        shareBtn.textContent = '作っています…';
-        try {
-          const rows = await getRows(r.id);
-          const csv = toCsv(r, rows);
-          file = new File([csv], csvFileName(r), { type: 'text/csv' });
-          shareBtn.textContent = `共有する（${(file.size / 1024).toFixed(0)} KB）`;
-          shareBtn.classList.add('primary');
-        } catch (e) {
-          shareBtn.textContent = 'CSV を作る';
-          alert('CSV を作れませんでした：' + e.message);
-        }
-        shareBtn.disabled = false;
-        return;
-      }
-      await shareFile(file);
-    });
-    it.querySelector('.del').disabled = live;
-    it.querySelector('.del').addEventListener('click', async () => {
-      if (!confirm(`${d.toLocaleString('ja-JP')} の記録を削除します。元に戻せません。よろしいですか？`)) return;
-      await deleteRecord(r.id);
-      toast('削除しました');
-      renderList();
-    });
-    box.appendChild(it);
-  }
 }
 async function shareFile(file) {
   try {
@@ -870,6 +910,7 @@ function frameLoop(now) {
     lastNum = now;
     updateNumbers(now);
     updateLaunchLive();
+    renderLap();
   }
   requestAnimationFrame(frameLoop);
 }
@@ -950,7 +991,7 @@ function boot() {
   save('vmk.lastVersion', VERSION);
   if (!settings.safetyOk) openSheet('sheetSafety');
   rebuildFrame();
-  setMode(settings.mode === 'launch' ? 'launch' : 'g');
+  setTab(TAB_TITLE[settings.tab] ? settings.tab : 'g');
   updateNotices();
   updateRecButton();
   resizeCanvas();
@@ -960,4 +1001,7 @@ function boot() {
 boot();
 
 // テスト用（自動テストから状態を覗く）
-window.__vmk = { get frame() { return frame; }, get cur() { return cur; }, peaks, recorder, settings, launch, get lastResult() { return lastResult; } };
+window.__vmk = {
+  get frame() { return frame; }, get cur() { return cur; }, peaks, recorder, settings, launch,
+  get lastResult() { return lastResult; }, get lapState() { return lapState; }, get lapLine() { return lapLine; },
+};

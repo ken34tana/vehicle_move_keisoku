@@ -20,7 +20,7 @@
 <body>
 
 <header class="top">
-  <div class="brand">G計測</div>
+  <div class="brand" id="brand">G メーター</div>
   <div class="chips">
     <span id="chipMotion" class="chip">G</span>
     <span id="chipGps" class="chip">GPS</span>
@@ -31,11 +31,6 @@
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.3 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.3 2.6h4l.3-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
   </button>
 </header>
-
-<div class="tabs" id="tabs">
-  <button data-mode="g">G メーター</button>
-  <button data-mode="launch">加速タイム</button>
-</div>
 
 <main id="main">
   <div id="notices" class="notices"></div>
@@ -77,15 +72,78 @@
       <div><span>合成ピーク</span><b id="pkC">0.00</b><small>G</small></div>
       <div><span>記録</span><b id="recTime">--</b></div>
     </div>
+    <div class="actions">
+      <button id="btnZero" class="btn">ゼロ点合わせ</button>
+      <button id="btnPeak" class="btn">ピーク消去</button>
+      <button id="btnRec" class="btn rec">記録開始</button>
+    </div>
+  </section>
+  <section id="viewLap" class="lap" hidden>
+    <div id="lapLineCard" class="lap-line"></div>
+    <div class="lap-head"><span id="lapNo">LAP --</span><span id="lapDist"></span></div>
+    <div class="lap-now n" id="lapNow">--:--.-</div>
+    <div class="lap-delta"><span id="lapDelta" class="n"></span><span id="lapDeltaTxt"></span></div>
+    <div class="lap-cards">
+      <div><span>前の周</span><b class="n" id="lapPrev">--</b></div>
+      <div class="best"><span id="lapBestLbl">ベスト</span><b class="n" id="lapBest">--</b></div>
+    </div>
+    <div class="lap-list" id="lapList"></div>
+    <div class="actions">
+      <button id="btnLine" class="btn">ここをコントロールラインにする</button>
+      <button id="btnLapRec" class="btn rec">記録停止</button>
+    </div>
+    <p class="hint lap-hint">停車中にコントロールライン（スタート・ゴール）の上で「ここをコントロールラインにする」を押すと、記録が始まり、ラインを通過するたびに自動でラップを取ります。通過時刻は GPS の 2 点の間を補間して求めます（目安 ±0.1〜0.3 秒）。</p>
+  </section>
+  <section id="viewHistory" class="history light" hidden>
+    <div class="hi-best" id="hiBest"></div>
+    <div id="hiList"></div>
   </section>
 </main>
 
-<nav class="bar">
-  <button id="btnZero" class="btn">ゼロ点<br>合わせ</button>
-  <button id="btnPeak" class="btn">ピーク<br>消去</button>
-  <button id="btnRec" class="btn rec">記録<br>開始</button>
-  <button id="btnList" class="btn">記録<br>一覧</button>
+<nav class="tabbar" id="tabbar">
+  <button type="button" data-tab="g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="15" cy="15" r="1.5" fill="currentColor"/></svg>G メーター</button>
+  <button type="button" data-tab="launch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 13l4-3M10 2h4"/></svg>加速タイム</button>
+  <button type="button" data-tab="lap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 21V4M5 4h12l-2 4 2 4H5"/></svg>ラップ</button>
+  <button type="button" data-tab="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>履歴</button>
 </nav>
+
+<!-- 走行の詳細（明るい画面） -->
+<div id="pageDetail" class="page light" hidden>
+  <div class="dt-head">
+    <button type="button" id="dtBack" class="dt-back" aria-label="履歴に戻る"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button type="button" id="dtShare" class="btn small">CSV を作る</button>
+  </div>
+  <div class="dt-top">
+    <div class="dt-title" id="dtTitle"></div>
+    <div class="dt-big n" id="dtBig">--</div>
+    <div class="dt-biglbl" id="dtBigLbl"></div>
+  </div>
+  <div class="dt-stats" id="dtStats"></div>
+  <div class="seg dt-tabs" id="dtTabs">
+    <button type="button" data-t="map">地図</button>
+    <button type="button" data-t="waves">波形</button>
+    <button type="button" data-t="laps">ラップ</button>
+  </div>
+  <div id="dtPaneMap">
+    <div id="dtMap" class="dt-map"></div>
+    <div class="legend"><div class="legend-bar"></div><div class="legend-lbl n" id="dtLegend"></div></div>
+    <div class="seg dt-color" id="dtColor">
+      <button type="button" data-c="speed">車速で色分け</button>
+      <button type="button" data-c="lat">横 G で色分け</button>
+      <button type="button" data-c="lon">前後 G で色分け</button>
+    </div>
+  </div>
+  <div id="dtPaneWaves" hidden>
+    <div class="chips-row" id="dtChips"></div>
+    <div class="readout" id="dtReadout"></div>
+    <div id="dtWaves"></div>
+    <div class="wave-legend"><span class="c-speed">━ 車速 km/h</span><span class="c-lon">━ 前後 G（加速＋）</span><span class="c-lat">━ 横 G（左旋回＋）</span></div>
+    <div id="dtMap2" class="dt-map small"></div>
+    <p class="hint">「走行全体」で 1 回の記録（1 トリップ）を最初から最後まで、「LAP n」でその周だけを表示します。</p>
+  </div>
+  <div id="dtPaneLaps" hidden><div id="dtLaps"></div></div>
+  <div class="dt-foot"><button type="button" id="dtDelete" class="btn danger small">この記録を削除</button></div>
+</div>
 
 <!-- センサー開始（iOS では毎回ボタンを押して許可を求める必要がある） -->
 <div id="startPane" class="cover">
@@ -185,37 +243,6 @@
         </dl>
       </details>
     </div>
-  </div>
-</div>
-
-<div class="sheet" id="sheetRuns" hidden>
-  <div class="sheet-bg" data-close></div>
-  <div class="sheet-panel">
-    <div class="sheet-head"><h2>加速タイムの履歴</h2><button class="close" data-close>閉じる</button></div>
-    <div class="sheet-body">
-      <div class="best" id="runBest"></div>
-      <div id="runList"></div>
-      <details class="csvhelp">
-        <summary>タイムの求め方と精度の目安</summary>
-        <p>停車（2 km/h 未満）が 2 秒続くと「準備OK」。そこから動き出した時刻を 0 秒とします。
-        動き出しの時刻は、ゼロ点合わせ済みなら加速度センサーで前後 G が立ち上がった時刻（「G で検出」）、
-        そうでなければ動き出し直後の GPS 速度 2 回分を直線で延ばして速度 0 になる時刻（「GPS で推定」）です。</p>
-        <p>速度は GPS の更新の間を直線で補間し、100 km/h と交わる時刻を 0-100 としています。
-        距離はその速度を時間で積分し、400 m に達した時刻を 0-400 としています。</p>
-        <p>「目安」は、動き出しの時刻のずれ（G で検出 ±0.05 秒、GPS で推定は最初の更新間隔の 25%）と、
-        補間のずれ（その時刻の GPS 更新間隔の 20%）の合計です。iPhone の GPS は 1 秒に 1 回程度なので、
-        目安は ±0.2〜0.5 秒くらいになります。<b>GPS の速度そのものの遅れや誤差は目安に含まれていません。</b>
-        正しさは、市販の計測器などと一度比べて確かめてください。</p>
-      </details>
-    </div>
-  </div>
-</div>
-
-<div class="sheet" id="sheetList" hidden>
-  <div class="sheet-bg" data-close></div>
-  <div class="sheet-panel">
-    <div class="sheet-head"><h2>記録一覧</h2><button class="close" data-close>閉じる</button></div>
-    <div class="sheet-body"><div id="recList"></div></div>
   </div>
 </div>
 
