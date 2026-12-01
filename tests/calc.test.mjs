@@ -222,8 +222,8 @@ test('GPS 速度：coords.speed があればそれ、無ければ位置の差か
 
 // ---- 表示 ----
 test('表示の文言', () => {
-  assert.deepEqual(latLabel(0.351), { dir: '左', val: '0.35' });
-  assert.deepEqual(latLabel(-0.351), { dir: '右', val: '0.35' });
+  assert.deepEqual(latLabel(0.351), { dir: '左旋回', val: '0.35' });
+  assert.deepEqual(latLabel(-0.351), { dir: '右旋回', val: '0.35' });
   assert.deepEqual(latLabel(-0.001), { dir: '', val: '0.00' });
   assert.equal(lonLabel(0.3), '+0.30');
   assert.equal(lonLabel(-0.3), '-0.30');

@@ -53,6 +53,18 @@ function fakeSensors({ wakeLockOk = true } = {}) {
   const G = 9.80665;
   const st = { a: [0, 0, 0], noise: 0.003 };
   window.__setAccel = (lon, lat) => { st.a = [lon, lat, 0]; };
+  // 発進の模型：v = V(1 - e^(-τ/T))（m/s）。__launch() を呼んだ 0.3 秒後に動き出す
+  const LV = 80, LT = 6;
+  let launchAt = null;
+  window.__launch = () => { launchAt = Date.now() / 1000 + 0.3; };
+  window.__launchStop = () => { launchAt = null; st.a = [0, 0, 0]; };
+  const launchV = () => { if (launchAt == null) return null; const s = Date.now() / 1000 - launchAt; return s > 0 ? LV * (1 - Math.exp(-s / LT)) : 0; };
+  window.__launchTruth = () => {
+    const t100 = -LT * Math.log(1 - 100 / 3.6 / LV);
+    let lo = 0, hi = 60;
+    for (let i = 0; i < 100; i++) { const m = (lo + hi) / 2; if (LV * (m - LT * (1 - Math.exp(-m / LT))) >= 400) hi = m; else lo = m; }
+    return { t100, t400: hi, t0: launchAt };
+  };
   const up = [dot(x, [0, 0, 1]), dot(y, [0, 0, 1]), dot(z, [0, 0, 1])];
   let gr = Math.atan2(-up[0], up[2]);
   if (gr > Math.PI / 2) gr -= Math.PI;
@@ -63,6 +75,7 @@ function fakeSensors({ wakeLockOk = true } = {}) {
   window.__startFeed = () => setInterval(() => {
     k++;
     const n = () => (Math.sin(k * 1.7) + Math.sin(k * 2.9)) * st.noise;
+    if (launchAt != null) { const s = Date.now() / 1000 - launchAt; st.a = [s > 0 ? (LV / LT) * Math.exp(-s / LT) / G : 0, 0, 0]; }
     const a = [(st.a[0] + n()) * G, (st.a[1] + n()) * G, (st.a[2] + 1) * G];
     const r = [dot(x, a), dot(y, a), dot(z, a)].map((v) => v * SIGN);
     window.dispatchEvent(new DeviceMotionEvent('devicemotion', {
@@ -80,6 +93,8 @@ function fakeSensors({ wakeLockOk = true } = {}) {
   navigator.geolocation.watchPosition = (ok) => { gps.cbs.push(ok); return 1; };
   navigator.geolocation.clearWatch = () => {};
   setInterval(() => {
+    const lv = launchV();
+    if (lv != null) gps.v = lv;
     gps.lat += (gps.v * 1) / 111195;
     const p = { timestamp: Date.now(), coords: { latitude: gps.lat, longitude: gps.lon, speed: gps.v, accuracy: 4.8, heading: 0 } };
     gps.cbs.forEach((f) => f(p));
@@ -164,8 +179,8 @@ try {
   await sleep(1100);
   await page.screenshot({ path: `${SHOTS}/05_走行中_記録中.png` });
   const latTxt = await page.textContent('#vLatDir');
-  assert.equal(latTxt, '右');
-  ok('右旋回で横 G に「右」と出る');
+  assert.equal(latTxt, '右旋回');
+  ok('右旋回で横 G に「右旋回」と出る');
   const pk = await page.evaluate(() => window.__vmk.peaks.toJSON());
   assert.ok(Math.abs(pk.accel - 0.35) < 0.03 && Math.abs(pk.brake + 0.4) < 0.03 && Math.abs(pk.left - 0.6) < 0.03 && Math.abs(pk.right + 0.5) < 0.03, JSON.stringify(pk));
   ok(`ピーク 加速 ${pk.accel.toFixed(2)} 減速 ${pk.brake.toFixed(2)} 左 ${pk.left.toFixed(2)} 右 ${pk.right.toFixed(2)}`);
@@ -244,6 +259,47 @@ try {
   assert.ok(Math.abs(cur.lat + 0.4) < 0.02, JSON.stringify(cur));
   ok('自動方式：停車から加速で前方向が決まり、その後の前後・横 G が正しい');
   await page.evaluate(() => window.__setAccel(0, 0));
+
+  // ---- 段階 2：加速タイム ----
+  // 取り付け向き方式に戻してゼロ点合わせ
+  await page.click('#btnSettings');
+  await page.click('#setFwdMode button[data-v="preset"]');
+  await page.click('#sheetSettings .close');
+  await page.evaluate(() => { window.__setAccel(0, 0); window.__setSpeed(0); });
+  await page.click('#btnZero');
+  await page.click('#btnZeroGo');
+  await page.waitForSelector('#zeroResult .ok', { timeout: 5000 });
+  await page.click('#sheetZero .close');
+  await page.click('#tabs button[data-mode="launch"]');
+  await sleep(1500);
+  await page.screenshot({ path: `${SHOTS}/14_加速タイム_停車待ち.png` });
+  await page.waitForFunction(() => window.__vmk.launch.state === 'ready', null, { timeout: 8000 });
+  await sleep(300);
+  await page.screenshot({ path: `${SHOTS}/15_加速タイム_準備OK.png` });
+  ok('停車 2 秒で「準備OK」');
+  await page.evaluate(() => window.__launch());
+  await page.waitForFunction(() => window.__vmk.launch.state === 'running', null, { timeout: 5000 });
+  await sleep(3200);
+  await page.screenshot({ path: `${SHOTS}/16_加速タイム_計測中.png` });
+  ok('発進で自動的に計測開始');
+  await page.waitForFunction(() => window.__vmk.lastResult, null, { timeout: 20000 });
+  const lr = await page.evaluate(() => ({ r: window.__vmk.lastResult, truth: window.__launchTruth() }));
+  await page.evaluate(() => window.__launchStop());
+  await sleep(500);
+  await page.screenshot({ path: `${SHOTS}/17_加速タイム_結果.png` });
+  assert.equal(lr.r.method, 'g');
+  // 偽 GPS は届いた時刻を測位時刻にしているので、ページ内のタイマーのずれ程度（±0.1 秒）は許す
+  assert.ok(Math.abs(lr.r.t100 - lr.truth.t100) <= lr.r.est100 + 0.1, `0-100 ${lr.r.t100} 真値 ${lr.truth.t100}`);
+  assert.ok(Math.abs(lr.r.t400 - lr.truth.t400) <= lr.r.est400 + 0.1, `0-400 ${lr.r.t400} 真値 ${lr.truth.t400}`);
+  ok(`結果 0-100 ${lr.r.t100.toFixed(2)} 秒（真値 ${lr.truth.t100.toFixed(2)}、目安 ±${lr.r.est100}）／0-400 ${lr.r.t400.toFixed(2)} 秒（真値 ${lr.truth.t400.toFixed(2)}、目安 ±${lr.r.est400}）／最高 G ${lr.r.maxG.toFixed(2)}`);
+  await page.click('#btnPeak'); // 加速タイムでは「履歴・ベスト」
+  await page.waitForSelector('#runList .rec-item');
+  await sleep(400);
+  await page.screenshot({ path: `${SHOTS}/18_加速タイム_履歴.png` });
+  assert.match(await page.textContent('#runBest'), new RegExp(lr.r.t100.toFixed(2)));
+  ok('履歴とベストに保存');
+  await page.click('#sheetRuns .close');
+  await page.click('#tabs button[data-mode="g"]');
 
   // 横向き
   await page.setViewportSize({ width: 844, height: 390 });

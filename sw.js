@@ -12,6 +12,7 @@ const FILES = [
   './js/version.js',
   './js/calc.js',
   './js/csv.js',
+  './js/launch.js',
   './js/db.js',
   './js/sensors.js',
   './js/recorder.js',

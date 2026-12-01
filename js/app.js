@@ -5,7 +5,8 @@ import {
 } from './calc.js';
 import { requestMotionPermission, Motion, Gps, ScreenLock } from './sensors.js';
 import { Recorder } from './recorder.js';
-import { listRecords, getRows, deleteRecord, requestPersist } from './db.js';
+import { listRecords, getRows, deleteRecord, requestPersist, addRun, listRuns, deleteRun } from './db.js';
+import { LaunchTimer, computeRun } from './launch.js';
 import { toCsv, csvFileName } from './csv.js';
 
 const VERSION = self.APP_VERSION || '?';
@@ -21,6 +22,7 @@ const DEFAULTS = {
   circle: 1.0,
   trail: 3,
   safetyOk: false,
+  mode: 'g', // 'g'：G メーター、'launch'：加速タイム
 };
 function load(key, def) {
   try {
@@ -133,6 +135,7 @@ function onMotion(t, r) {
     return;
   }
   const v = toVehicleG(frame, r);
+  if (settings.mode === 'launch') launch.onAccel(performance.timeOrigin / 1000 + t, lpLaunch.step(v.lon, dt));
   const lon = lpLon.step(v.lon, dt);
   const lat = lpLat.step(v.lat, dt);
   cur = { lon, lat };
@@ -153,7 +156,170 @@ function onGps(fix) {
   gpsPrev = fix;
   gpsInfo = { ...gpsInfo, v: sp.v, src: sp.src, acc: fix.acc, at: performance.now(), err: null };
   recorder.gps(fix, sp.v, sp.src);
+  if (settings.mode === 'launch' && sp.v != null) {
+    const ev = launch.onGps({ t: fix.fixMs / 1000, v: sp.v, acc: fix.acc, lat: fix.lat, lon: fix.lon });
+    if (ev) onLaunchEvent(ev);
+  }
 }
+
+// ---------------- 加速タイム（0-100・0-400） ----------------
+const launch = new LaunchTimer();
+const lpLaunch = new LowPass(0.05); // 動き出しの検出用（軽いならし）
+let lastResult = null; // 直近の結果
+let lastAbort = null;
+
+async function onLaunchEvent(ev) {
+  if (ev.type === 'ready') {
+    lastAbort = null;
+  } else if (ev.type === 'start') {
+    lastResult = null;
+    lastAbort = null;
+  } else if (ev.type === 'finish' && ev.result) {
+    lastResult = ev.result;
+    const run = {
+      at: Math.round(ev.result.t0 * 1000),
+      ...ev.result,
+      reason: ev.reason,
+      track: ev.fixes.map((f) => [f.t, f.v, f.lat, f.lon, f.acc]),
+      version: VERSION,
+    };
+    try {
+      await addRun(run);
+    } catch (e) {
+      toast('結果を保存できませんでした：' + e.message);
+    }
+    toast(
+      ev.result.t100 != null
+        ? `0-100 km/h ${ev.result.t100.toFixed(2)} 秒`
+        : `0-400 m ${ev.result.t400.toFixed(2)} 秒`,
+    );
+  } else if (ev.type === 'abort') {
+    lastAbort = ev.reason || '中止しました';
+  }
+  renderLaunch();
+}
+
+function fmtT(v) {
+  return v == null ? '--.--' : v.toFixed(2);
+}
+const METHOD_TEXT = { g: 'G で検出', gps: 'GPS で推定', 'gps-still': 'GPS（最後に止まっていた時刻）' };
+
+function renderLaunch() {
+  if (settings.mode !== 'launch') return;
+  const st = $('ltState');
+  const gpsOk = gpsInfo.at && performance.now() - gpsInfo.at < 3000;
+  let cls = 'wait';
+  let html = '';
+  if (!gpsOk) {
+    html = 'GPS を待っています<small>空が開けた場所で、GPS の札が緑になるまで待ってください</small>';
+  } else if (launch.state === 'wait_stop') {
+    html = '停車してください<small>止まって 2 秒たつと「準備OK」になります</small>';
+    if (lastResult) {
+      cls = 'done';
+      html = '計測しました<small>次の計測は、停車すると自動で準備OKになります</small>';
+    } else if (lastAbort) html = `${lastAbort}<small>停車すると、もう一度準備OKになります</small>`;
+  } else if (launch.state === 'ready') {
+    cls = 'ready';
+    html = '準備OK<small>そのまま発進すると自動で計測が始まります</small>';
+  } else if (launch.state === 'running') {
+    cls = 'running';
+    html = '計測中<small>400 m を走るか、アクセルを戻すと自動で終わります</small>';
+  }
+  st.className = 'lt-state ' + cls;
+  st.innerHTML = html;
+
+  let r = lastResult;
+  if (launch.state === 'running' && launch.run && launch.run.t0 != null) r = computeRun(launch.run);
+  $('lt100').textContent = fmtT(r && r.t100);
+  $('lt400').textContent = fmtT(r && r.t400);
+  $('lt100e').textContent = r && r.t100 != null ? `目安 ±${r.est100.toFixed(2)} 秒` : '';
+  $('lt400e').textContent =
+    r && r.t400 != null ? `目安 ±${r.est400.toFixed(2)} 秒　400 m 地点 ${r.v400kmh.toFixed(0)} km/h` : '';
+  if (lastResult && launch.state !== 'running') {
+    const x = lastResult;
+    $('ltDetail').innerHTML =
+      `<span>動き出し</span><span>${METHOD_TEXT[x.method] || '-'}</span>` +
+      `<span>GPS の更新間隔</span><span>平均 ${x.dtAvg != null ? x.dtAvg.toFixed(2) : '-'} 秒／最大 ${x.dtMax != null ? x.dtMax.toFixed(2) : '-'} 秒</span>` +
+      `<span>GPS の精度</span><span>平均 ${x.accAvg != null ? x.accAvg.toFixed(1) : '-'} m／最悪 ${x.accMax != null ? x.accMax.toFixed(1) : '-'} m</span>` +
+      `<span>最高 G</span><span>${x.maxG ? x.maxG.toFixed(2) + ' G' : '-（ゼロ点未設定）'}</span>` +
+      `<span>途中</span><span>${x.splits.map((p) => `0-${p.kmh} ${p.time.toFixed(2)}`).join('　') || '-'}</span>` +
+      `<span>精度の注意</span><span>GPS は約 1 秒に 1 回の更新なので、目安ほどの誤差があります。GPS の速度そのものの遅れは目安に含みません。</span>`;
+  } else $('ltDetail').innerHTML = '';
+}
+
+function updateLaunchLive() {
+  if (settings.mode !== 'launch') return;
+  const gpsOk = gpsInfo.at && performance.now() - gpsInfo.at < 3000;
+  $('ltSpd').textContent = gpsOk && gpsInfo.v != null ? (gpsInfo.v * 3.6).toFixed(0) : '--';
+  if (launch.state === 'running') {
+    const t0 = launch.liveT0();
+    $('ltEl').textContent = t0 != null ? Math.max(0, Date.now() / 1000 - t0).toFixed(1) : '--';
+    $('ltDist').textContent = launch.run && launch.run.t0 != null ? computeRun(launch.run).distance.toFixed(0) : '--';
+  } else if (lastResult) {
+    $('ltEl').textContent = '--';
+    $('ltDist').textContent = lastResult.distance.toFixed(0);
+  } else {
+    $('ltEl').textContent = '--';
+    $('ltDist').textContent = '--';
+  }
+  renderLaunch();
+}
+
+// ---------------- 加速タイムの履歴 ----------------
+async function openRuns() {
+  openSheet('sheetRuns');
+  await renderRuns();
+}
+async function renderRuns() {
+  const box = $('runList');
+  const runs = await listRuns();
+  const b100 = runs.filter((r) => r.t100 != null).reduce((m, r) => (!m || r.t100 < m.t100 ? r : m), null);
+  const b400 = runs.filter((r) => r.t400 != null).reduce((m, r) => (!m || r.t400 < m.t400 ? r : m), null);
+  $('runBest').innerHTML =
+    `<div><div class="lbl">ベスト 0-100 km/h</div><b>${b100 ? b100.t100.toFixed(2) : '--.--'}</b> 秒</div>` +
+    `<div><div class="lbl">ベスト 0-400 m</div><b>${b400 ? b400.t400.toFixed(2) : '--.--'}</b> 秒</div>`;
+  if (!runs.length) {
+    box.innerHTML = '<div class="empty">まだ計測がありません</div>';
+    return;
+  }
+  box.innerHTML = '';
+  for (const r of runs) {
+    const d = new Date(r.at);
+    const it = document.createElement('div');
+    it.className = 'rec-item';
+    const s100 = r === b100 ? '<span class="star">★</span>' : '';
+    const s400 = r === b400 ? '<span class="star">★</span>' : '';
+    it.innerHTML =
+      `<div class="t">${d.toLocaleDateString('ja-JP')} ${d.toLocaleTimeString('ja-JP')}</div>` +
+      `<div class="m">0-100 <b>${fmtT(r.t100)}</b> 秒${s100}${r.t100 != null ? `（±${r.est100.toFixed(2)}）` : ''}　` +
+      `0-400 <b>${fmtT(r.t400)}</b> 秒${s400}${r.t400 != null ? `（±${r.est400.toFixed(2)}、${r.v400kmh.toFixed(0)} km/h）` : ''}</div>` +
+      `<div class="m">${METHOD_TEXT[r.method] || ''}　GPS 平均 ${r.dtAvg != null ? r.dtAvg.toFixed(2) : '-'} 秒間隔・精度 ${r.accAvg != null ? r.accAvg.toFixed(1) : '-'} m　最高 G ${r.maxG ? r.maxG.toFixed(2) : '-'}</div>` +
+      `<div class="acts"><span></span><button class="btn small danger del">削除</button></div>`;
+    it.querySelector('.del').addEventListener('click', async () => {
+      if (!confirm(`${d.toLocaleString('ja-JP')} の計測を削除します。よろしいですか？`)) return;
+      await deleteRun(r.id);
+      renderRuns();
+    });
+    box.appendChild(it);
+  }
+}
+
+// ---------------- モード（G メーター／加速タイム） ----------------
+function setMode(m) {
+  settings.mode = m;
+  saveSettings();
+  document.body.classList.toggle('mode-launch', m === 'launch');
+  $('viewLaunch').hidden = m !== 'launch';
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
+  // 下のボタン：加速タイムでは「ピーク消去」の代わりに「履歴・ベスト」
+  $('btnPeak').innerHTML = m === 'launch' ? '履歴・<br>ベスト' : 'ピーク<br>消去';
+  launch.reset();
+  lastResult = null;
+  lastAbort = null;
+  renderLaunch();
+  resizeCanvas();
+}
+document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 function onGpsError(msg) {
   gpsInfo.err = msg;
   updateNotices();
@@ -196,6 +362,7 @@ $('btnStart').addEventListener('click', () => {
 
 // ---------------- 下のボタン ----------------
 $('btnPeak').addEventListener('click', () => {
+  if (settings.mode === 'launch') return openRuns();
   peaks.reset();
   toast('ピークを消去しました');
 });
@@ -435,7 +602,7 @@ async function renderList() {
     const dur = r.endedAt ? fmtDur((r.endedAt - r.startedAt) / 1000) : '（途中で終了）';
     const p = r.peaks;
     const pk = p
-      ? `加速 ${p.accel.toFixed(2)}　減速 ${p.brake.toFixed(2)}　左 ${p.left.toFixed(2)}　右 ${Math.abs(p.right).toFixed(2)} G`
+      ? `加速 ${p.accel.toFixed(2)}　減速 ${Math.abs(p.brake).toFixed(2)}　左旋回 ${p.left.toFixed(2)}　右旋回 ${Math.abs(p.right).toFixed(2)} G`
       : '';
     const live = recorder.active && recorder.rec && recorder.rec.id === r.id;
     it.innerHTML =
@@ -584,8 +751,9 @@ function drawGG() {
   const c = s / 2;
   const R = s / 2 - 18; // 範囲いっぱいの半径
   const k = R / settings.range; // 1 G あたりの画素
-  const X = (lat) => c - lat * k; // 左＋を画面の左へ
-  const Y = (lon) => c - lon * k; // 加速を画面の上へ
+  // ボール表示（体が感じる力の向き）：加速でボールは下、左旋回でボールは右
+  const X = (lat) => c + lat * k;
+  const Y = (lon) => c + lon * k;
 
   // 目盛りの円
   const step = settings.range <= 0.5 ? 0.1 : 0.25;
@@ -622,12 +790,12 @@ function drawGG() {
   ctx.fillStyle = '#8e98a3';
   ctx.font = '12px -apple-system, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('加速', c, 13);
-  ctx.fillText('減速', c, s - 4);
+  ctx.fillText('減速', c, 13);
+  ctx.fillText('加速', c, s - 4);
   ctx.textAlign = 'left';
-  ctx.fillText('左', 3, c - 4);
+  ctx.fillText('右旋回', 3, c - 4);
   ctx.textAlign = 'right';
-  ctx.fillText('右', s - 3, c - 4);
+  ctx.fillText('左旋回', s - 3, c - 4);
   ctx.textAlign = 'left';
 
   // ピーク（4 方向の印）
@@ -701,6 +869,7 @@ function frameLoop(now) {
   if (now - lastNum > 66) {
     lastNum = now;
     updateNumbers(now);
+    updateLaunchLive();
   }
   requestAnimationFrame(frameLoop);
 }
@@ -781,6 +950,7 @@ function boot() {
   save('vmk.lastVersion', VERSION);
   if (!settings.safetyOk) openSheet('sheetSafety');
   rebuildFrame();
+  setMode(settings.mode === 'launch' ? 'launch' : 'g');
   updateNotices();
   updateRecButton();
   resizeCanvas();
@@ -790,4 +960,4 @@ function boot() {
 boot();
 
 // テスト用（自動テストから状態を覗く）
-window.__vmk = { get frame() { return frame; }, get cur() { return cur; }, peaks, recorder, settings };
+window.__vmk = { get frame() { return frame; }, get cur() { return cur; }, peaks, recorder, settings, launch, get lastResult() { return lastResult; } };

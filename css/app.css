@@ -120,7 +120,7 @@ main {
   font-variant-numeric: tabular-nums;
   letter-spacing: -.01em;
 }
-.val .dir { font-size: 22px; margin-right: 4px; color: var(--accent); }
+.val .dir { font-size: 15px; margin-right: 4px; color: var(--accent); font-weight: 700; }
 .pk { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .pk b { color: var(--text); font-weight: 600; }
 .sub {
@@ -269,11 +269,49 @@ main {
 }
 .toast[hidden] { display: none; }
 
+/* モードの切り替え */
+.tabs {
+  display: flex; gap: 4px; margin: 0 12px 8px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px;
+}
+.tabs button {
+  flex: 1; min-height: 38px; border: 0; border-radius: 9px; background: transparent;
+  color: var(--muted); font-size: 14px; font-weight: 600;
+}
+.tabs button.on { background: var(--surface2); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+body.mode-launch .gg-wrap, body.mode-launch #viewGNums { display: none; }
+
+/* 加速タイム */
+.launch { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.launch[hidden] { display: none; }
+.lt-state {
+  border-radius: var(--radius); padding: 14px 12px; text-align: center;
+  font-size: 18px; font-weight: 800; line-height: 1.35;
+  background: var(--surface2); border: 1px solid var(--line); color: var(--muted);
+}
+.lt-state small { display: block; font-size: 12px; font-weight: 500; margin-top: 2px; }
+.lt-state.wait { color: var(--warn); border-color: #5f4b22; background: #2a2412; }
+.lt-state.ready { color: #06200f; background: var(--good); border-color: var(--good); }
+.lt-state.running { color: #06202e; background: var(--accent); border-color: var(--accent); }
+.lt-state.done { color: var(--text); background: var(--surface); }
+.lt-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 14px 10px; }
+.lt-val { font-size: 56px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; font-style: italic; letter-spacing: -.02em; }
+.lt-val small { font-size: 16px; font-style: normal; font-weight: 600; color: var(--muted); margin-left: 6px; }
+.lt-est { font-size: 12px; color: var(--muted); min-height: 1.4em; font-variant-numeric: tabular-nums; }
+.lt-detail { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; font-size: 13px; }
+.lt-detail:empty { display: none; }
+.best { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.best > div { background: var(--bg); border: 1px solid #5f4b22; border-radius: 12px; padding: 8px 12px; }
+.best b { font-size: 26px; font-style: italic; font-variant-numeric: tabular-nums; }
+.best .lbl { color: var(--warn); }
+.rec-item .star { color: var(--warn); }
+
 /* 横向き：G-G 図を左、数字を右 */
 @media (orientation: landscape) {
   main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .notices { grid-column: 1 / -1; }
   .gg-wrap { grid-column: 1; min-height: 0; }
   .panel-nums { grid-column: 2; justify-content: center; }
+  .launch { grid-column: 1 / -1; }
   .val { font-size: 40px; }
 }

@@ -263,12 +263,12 @@ export function gpsSpeed(prev, fix) {
 }
 
 // ---- 表示用の小道具 ----
-// 横 G を「左 0.35」「右 0.35」に
+// 横 G を「左旋回 0.35」「右旋回 0.35」に（左向きの加速度＝左旋回）
 export function latLabel(lat, digits = 2) {
   if (!Number.isFinite(lat)) return { dir: '', val: '--' };
   const v = Math.abs(lat).toFixed(digits);
   if (Number(v) === 0) return { dir: '', val: v };
-  return { dir: lat > 0 ? '左' : '右', val: v };
+  return { dir: lat > 0 ? '左旋回' : '右旋回', val: v };
 }
 
 export function lonLabel(lon, digits = 2) {

@@ -32,10 +32,34 @@
   </button>
 </header>
 
+<div class="tabs" id="tabs">
+  <button data-mode="g">G メーター</button>
+  <button data-mode="launch">加速タイム</button>
+</div>
+
 <main id="main">
   <div id="notices" class="notices"></div>
+  <section id="viewLaunch" class="launch" hidden>
+    <div id="ltState" class="lt-state">停車してください</div>
+    <div class="lt-card">
+      <div class="lbl">0-100 km/h</div>
+      <div class="lt-val"><span id="lt100">--.--</span><small>秒</small></div>
+      <div class="lt-est" id="lt100e"></div>
+    </div>
+    <div class="lt-card">
+      <div class="lbl">0-400 m</div>
+      <div class="lt-val"><span id="lt400">--.--</span><small>秒</small></div>
+      <div class="lt-est" id="lt400e"></div>
+    </div>
+    <div class="sub">
+      <div><span>速度</span><b id="ltSpd">--</b><small>km/h</small></div>
+      <div><span>距離</span><b id="ltDist">--</b><small>m</small></div>
+      <div><span>経過</span><b id="ltEl">--</b><small>秒</small></div>
+    </div>
+    <div class="lt-detail kv" id="ltDetail"></div>
+  </section>
   <section class="gg-wrap"><canvas id="gg" aria-label="G-G 図"></canvas></section>
-  <section class="panel-nums">
+  <section class="panel-nums" id="viewGNums">
     <div class="nums">
       <div class="num">
         <div class="lbl">前後 G <small>加速＋</small></div>
@@ -45,7 +69,7 @@
       <div class="num">
         <div class="lbl">横 G</div>
         <div class="val"><span id="vLatDir" class="dir"></span><span id="vLat">--</span></div>
-        <div class="pk">左 <b id="pkL">0.00</b>　右 <b id="pkR">0.00</b></div>
+        <div class="pk">左旋回 <b id="pkL">0.00</b>　右旋回 <b id="pkR">0.00</b></div>
       </div>
     </div>
     <div class="sub">
@@ -159,6 +183,29 @@
           <dt>gps_fix_ms</dt><dd>GPS の測位時刻（1970 年からのミリ秒）</dd>
           <dt>gps_new</dt><dd>その行で GPS が更新されたら 1</dd>
         </dl>
+      </details>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="sheetRuns" hidden>
+  <div class="sheet-bg" data-close></div>
+  <div class="sheet-panel">
+    <div class="sheet-head"><h2>加速タイムの履歴</h2><button class="close" data-close>閉じる</button></div>
+    <div class="sheet-body">
+      <div class="best" id="runBest"></div>
+      <div id="runList"></div>
+      <details class="csvhelp">
+        <summary>タイムの求め方と精度の目安</summary>
+        <p>停車（2 km/h 未満）が 2 秒続くと「準備OK」。そこから動き出した時刻を 0 秒とします。
+        動き出しの時刻は、ゼロ点合わせ済みなら加速度センサーで前後 G が立ち上がった時刻（「G で検出」）、
+        そうでなければ動き出し直後の GPS 速度 2 回分を直線で延ばして速度 0 になる時刻（「GPS で推定」）です。</p>
+        <p>速度は GPS の更新の間を直線で補間し、100 km/h と交わる時刻を 0-100 としています。
+        距離はその速度を時間で積分し、400 m に達した時刻を 0-400 としています。</p>
+        <p>「目安」は、動き出しの時刻のずれ（G で検出 ±0.05 秒、GPS で推定は最初の更新間隔の 25%）と、
+        補間のずれ（その時刻の GPS 更新間隔の 20%）の合計です。iPhone の GPS は 1 秒に 1 回程度なので、
+        目安は ±0.2〜0.5 秒くらいになります。<b>GPS の速度そのものの遅れや誤差は目安に含まれていません。</b>
+        正しさは、市販の計測器などと一度比べて確かめてください。</p>
       </details>
     </div>
   </div>

@@ -112,3 +112,25 @@ export async function requestPersist() {
   }
   return false;
 }
+
+// ---- 0-100・0-400 の結果 ----
+export async function addRun(run) {
+  const db = await openDb();
+  const tx = db.transaction('runs', 'readwrite');
+  const id = await reqP(tx.objectStore('runs').add(run));
+  await done(tx);
+  return id;
+}
+
+export async function listRuns() {
+  const db = await openDb();
+  const all = await reqP(db.transaction('runs').objectStore('runs').getAll());
+  return all.sort((a, b) => b.at - a.at);
+}
+
+export async function deleteRun(id) {
+  const db = await openDb();
+  const tx = db.transaction('runs', 'readwrite');
+  tx.objectStore('runs').delete(id);
+  await done(tx);
+}
