@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="G計測">
+<meta name="theme-color" content="#121417">
+<meta name="format-detection" content="telephone=no">
+<title>G計測</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+<script src="js/version.js"></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">G計測</div>
+  <div class="chips">
+    <span id="chipMotion" class="chip">G</span>
+    <span id="chipGps" class="chip">GPS</span>
+    <span id="chipWake" class="chip">画面ON</span>
+    <span id="chipRec" class="chip rec" hidden>● REC</span>
+  </div>
+  <button id="btnSettings" class="icon-btn" aria-label="設定">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.3 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.3 2.6h4l.3-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+  </button>
+</header>
+
+<main id="main">
+  <div id="notices" class="notices"></div>
+  <section class="gg-wrap"><canvas id="gg" aria-label="G-G 図"></canvas></section>
+  <section class="panel-nums">
+    <div class="nums">
+      <div class="num">
+        <div class="lbl">前後 G <small>加速＋</small></div>
+        <div class="val" id="vLon">--</div>
+        <div class="pk">加速 <b id="pkAcc">0.00</b>　減速 <b id="pkBrk">0.00</b></div>
+      </div>
+      <div class="num">
+        <div class="lbl">横 G</div>
+        <div class="val"><span id="vLatDir" class="dir"></span><span id="vLat">--</span></div>
+        <div class="pk">左 <b id="pkL">0.00</b>　右 <b id="pkR">0.00</b></div>
+      </div>
+    </div>
+    <div class="sub">
+      <div><span>速度</span><b id="vSpd">--</b><small>km/h</small></div>
+      <div><span>合成ピーク</span><b id="pkC">0.00</b><small>G</small></div>
+      <div><span>記録</span><b id="recTime">--</b></div>
+    </div>
+  </section>
+</main>
+
+<nav class="bar">
+  <button id="btnZero" class="btn">ゼロ点<br>合わせ</button>
+  <button id="btnPeak" class="btn">ピーク<br>消去</button>
+  <button id="btnRec" class="btn rec">記録<br>開始</button>
+  <button id="btnList" class="btn">記録<br>一覧</button>
+</nav>
+
+<!-- センサー開始（iOS では毎回ボタンを押して許可を求める必要がある） -->
+<div id="startPane" class="cover">
+  <div class="cover-box">
+    <div class="cover-title">G計測</div>
+    <p>加速度センサーと GPS を使います。<br>データはこの iPhone の中だけに保存します。</p>
+    <button id="btnStart" class="btn big primary">センサーを開始</button>
+    <p id="startMsg" class="warn-text"></p>
+  </div>
+</div>
+
+<!-- 重ねて開くパネル -->
+<div class="sheet" id="sheetSafety" hidden data-modal>
+  <div class="sheet-bg"></div>
+  <div class="sheet-panel">
+    <div class="sheet-head"><h2>はじめに（安全のために）</h2></div>
+    <div class="sheet-body">
+      <ul class="safety">
+        <li><b>公道で試さないでください。</b>加速・ブレーキ・旋回の計測は、サーキットや許可を得た閉鎖された場所で行ってください。</li>
+        <li><b>運転中は画面を操作しないでください。</b>記録の開始・ゼロ点合わせは停車中に行い、計測中は画面に触れずに済むようにしています。</li>
+        <li>スマホはホルダーでしっかり固定してください。固定がゆるいと値が正しくなりません。</li>
+        <li>値は目安です。車両の計測器の代わりにはなりません。</li>
+      </ul>
+      <button id="btnSafetyOk" class="btn big primary">理解しました</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="sheetZero" hidden>
+  <div class="sheet-bg" data-close></div>
+  <div class="sheet-panel">
+    <div class="sheet-head"><h2>ゼロ点合わせ</h2><button class="close" data-close>閉じる</button></div>
+    <div class="sheet-body">
+      <p>車を<b>止めた状態</b>（エンジンはかかっていて可）で、スマホをホルダーに固定してから「測る」を押してください。約 2 秒、スマホの傾きを測ります。</p>
+      <div class="kv" id="zeroMode"></div>
+      <button id="btnZeroGo" class="btn big primary">測る</button>
+      <div id="zeroProg" class="prog" hidden><div></div></div>
+      <div id="zeroResult" class="result"></div>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="sheetSettings" hidden>
+  <div class="sheet-bg" data-close></div>
+  <div class="sheet-panel">
+    <div class="sheet-head"><h2>設定</h2><button class="close" data-close>閉じる</button></div>
+    <div class="sheet-body">
+      <h3>前方向の決め方</h3>
+      <div class="seg" id="setFwdMode">
+        <button data-v="preset">取り付け向きを選ぶ</button>
+        <button data-v="auto">自動（加速で決める）</button>
+      </div>
+      <p class="hint" id="fwdModeHint"></p>
+      <div id="presetBox">
+        <h3>取り付け向き</h3>
+        <div class="list-select" id="setPreset"></div>
+      </div>
+
+      <h3>表示のなめらかさ（ローパスフィルタ）</h3>
+      <div class="seg" id="setSmooth"></div>
+      <p class="hint">強いほど揺れが減りますが、値が遅れて出ます。記録にはフィルタ前の値も残ります。</p>
+
+      <h3>G-G 図の範囲</h3>
+      <div class="seg" id="setRange"></div>
+      <h3>摩擦円の大きさ</h3>
+      <div class="seg" id="setCircle"></div>
+      <h3>軌跡の長さ</h3>
+      <div class="seg" id="setTrail"></div>
+
+      <h3>センサーの符号</h3>
+      <div class="seg" id="setSign">
+        <button data-v="auto">自動判定</button>
+        <button data-v="normal">標準</button>
+        <button data-v="invert">反転</button>
+      </div>
+      <p class="hint">ふつうは「自動判定」のまま。ブレーキで前後 G がプラスになるなど、向きが逆に出るときだけ変えてください。</p>
+
+      <h3>ゼロ点の状態</h3>
+      <div class="kv" id="calibInfo"></div>
+
+      <h3>このアプリについて</h3>
+      <div class="kv" id="aboutInfo"></div>
+      <button id="btnShowSafety" class="btn">安全の注意をもう一度見る</button>
+      <details class="csvhelp">
+        <summary>CSV の列の意味</summary>
+        <dl>
+          <dt>t_s</dt><dd>記録開始からの時間（秒）</dd>
+          <dt>time_iso</dt><dd>時刻</dd>
+          <dt>long_G / lat_G</dt><dd>前後 G（前＋）／横 G（左＋）。フィルタ前</dd>
+          <dt>long_G_filt / lat_G_filt</dt><dd>フィルタ後（画面表示と同じ）</dd>
+          <dt>speed_kmh</dt><dd>GPS 速度（その時点で最新の値）</dd>
+          <dt>speed_src</dt><dd>gps＝GPS の速度、calc＝位置の差から計算</dd>
+          <dt>lat_deg / lon_deg</dt><dd>緯度・経度</dd>
+          <dt>gps_acc_m</dt><dd>GPS の精度（m）</dd>
+          <dt>gps_fix_ms</dt><dd>GPS の測位時刻（1970 年からのミリ秒）</dd>
+          <dt>gps_new</dt><dd>その行で GPS が更新されたら 1</dd>
+        </dl>
+      </details>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="sheetList" hidden>
+  <div class="sheet-bg" data-close></div>
+  <div class="sheet-panel">
+    <div class="sheet-head"><h2>記録一覧</h2><button class="close" data-close>閉じる</button></div>
+    <div class="sheet-body"><div id="recList"></div></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+</body>
+</html>
