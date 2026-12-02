@@ -3,7 +3,7 @@
 //   1) 新しい版のファイルを HTTP キャッシュを使わずに取り込む（古いファイルが混ざらない）
 //   2) すぐに新しい版へ切り替え（skipWaiting）、古い版のしまい場所を消す
 //   3) 画面側が切り替わりを検知して読み込み直す（js/app.js）
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const CACHE = 'vmk-' + VERSION;
 const FILES = [
   './',
