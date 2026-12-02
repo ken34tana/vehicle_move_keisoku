@@ -429,7 +429,11 @@ body.tab-history .chips, body.tab-history .notices { display: none; }
 .readout b { font-size: 22px; }
 .readout .hint { grid-column: 1 / -1; margin: 0; }
 #dtWaves { margin: 0 8px; touch-action: none; }
-.waves canvas { display: block; }
+.waves canvas { display: block; touch-action: none; }
+.wv-tools { display: flex; align-items: center; gap: 6px; padding: 0 8px 6px; }
+.wv-span { flex: 1; font-size: 15px; color: var(--muted); font-weight: 400; }
+.wv-tools button { min-width: 44px; height: 36px; border-radius: 10px; border: 1px solid #d5dae0; background: #ffffff; color: #111418; font-size: 16px; font-weight: 700; padding: 0 10px; }
+.wv-tools button[data-z="all"] { font-size: 13px; }
 .wave-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; font-weight: 700; padding: 4px 16px 0; }
 .c-speed { color: #0369a1; } .c-lon { color: #c2410c; } .c-lat { color: #4f46e5; }
 #dtPaneWaves .hint, #dtLaps .hint { padding: 0 16px; }

@@ -256,7 +256,7 @@ export function initHistory(opts) {
   function readout(t) {
     const el = $('dtReadout');
     if (t == null) {
-      el.innerHTML = '<span class="hint">波形を指でなぞると、その時刻の値と地図上の位置を表示します</span>';
+      el.innerHTML = '<span class="hint">指 1 本でなぞると、その時刻の値と地図上の位置を表示。指 2 本で広げると時間を拡大（「全体表示」で戻る）</span>';
       map2.setCursor(null);
       return;
     }

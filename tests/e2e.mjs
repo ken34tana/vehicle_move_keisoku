@@ -395,6 +395,55 @@ try {
   await page.evaluate(() => document.getElementById('pageDetail').scrollTo(0, 420));
   await page.screenshot({ path: `${SHOTS}/27_詳細_ラップ一覧.png` });
   ok('走行の詳細：地図（車速・横 G で色分け）、波形（走行全体・ラップ）、ラップ一覧');
+
+  // ---- ピンチ（本物の 2 本指のタッチ操作を送る）----
+  const cdp = await ctx.newCDPSession(page);
+  const pinch = async (sel, from, to, steps = 8) => {
+    const b = await page.locator(sel).boundingBox();
+    const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+    const pts = (d) => [{ x: cx - d, y: cy, id: 1 }, { x: cx + d, y: cy, id: 2 }];
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pts(from) });
+    for (let i = 1; i <= steps; i++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pts(from + ((to - from) * i) / steps) });
+      await sleep(30);
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(300);
+  };
+  const tileZ = () => page.evaluate(() => Math.max(...[...document.querySelectorAll('#dtMap .tmap-tile')].map((i) => Number(i.src.split('/').at(-3)))));
+  await page.click('#dtTabs button[data-t="map"]');
+  await sleep(400);
+  const z0 = await tileZ();
+  await pinch('#dtMap', 30, 120); // 指を広げる＝拡大
+  const z1 = await tileZ();
+  assert.ok(z1 >= z0 + 1, `地図の拡大 ${z0} → ${z1}`);
+  await page.evaluate(() => document.getElementById('pageDetail').scrollTo(0, 420));
+  await page.screenshot({ path: `${SHOTS}/28_地図_ピンチで拡大.png` });
+  await pinch('#dtMap', 120, 20); // 指を狭める＝縮小
+  const z2 = await tileZ();
+  assert.ok(z2 < z1, `地図の縮小 ${z1} → ${z2}`);
+  ok(`地図のピンチ：拡大（タイルの段 ${z0} → ${z1}）・縮小（→ ${z2}）`);
+
+  await page.click('#dtTabs button[data-t="waves"]');
+  await sleep(300);
+  await page.click('#dtChips button:nth-child(1)'); // 走行全体
+  assert.match(await page.textContent('.wv-span'), /^全体/);
+  await pinch('#dtWaves canvas', 20, 140); // 時間を拡大
+  const span1 = await page.textContent('.wv-span');
+  const sec1 = Number(span1.match(/（([\d.]+) 秒）/)[1]);
+  assert.ok(sec1 < 20, '波形の拡大後の幅 ' + span1);
+  await page.evaluate(() => document.getElementById('pageDetail').scrollTo(0, 420));
+  await page.screenshot({ path: `${SHOTS}/29_波形_ピンチで拡大.png` });
+  // 拡大したまま 1 本指でなぞると値が出る
+  const wb = await page.locator('#dtWaves canvas').boundingBox();
+  await page.mouse.click(wb.x + wb.width * 0.5, wb.y + 60);
+  assert.match(await page.textContent('#dtReadout'), /左旋回/);
+  await page.click('.wv-tools button[data-z="all"]');
+  assert.match(await page.textContent('.wv-span'), /^全体/);
+  await page.click('.wv-tools button[data-z="in"]');
+  assert.match(await page.textContent('.wv-span'), /〜/);
+  await page.click('.wv-tools button[data-z="all"]');
+  ok(`波形のピンチ：横軸を拡大（全体 → ${sec1} 秒）、＋ボタン、「全体表示」で元に戻る`);
   assert.ok(tileReqs.length > 0, '地図の絵を要求していない');
   assert.ok(tileReqs.every((u) => /^https:\/\/tile\.openstreetmap\.org\/\d+\/\d+\/\d+\.png$/.test(u)));
   ok(`外への通信は OpenStreetMap の地図の絵だけ（${tileReqs.length} 枚、例：${tileReqs[0].replace('https://', '')}）`);
